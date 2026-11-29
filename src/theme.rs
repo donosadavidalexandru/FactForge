@@ -14,7 +14,7 @@ pub const BAD: Color32 = Color32::from_rgb(255, 120, 110);
 /// Window background when there is no system backdrop (Windows 10, other OSes).
 pub const SOLID_BG: Color32 = Color32::from_rgb(16, 18, 26);
 /// Dark tint over the Acrylic backdrop, keeps text readable on bright wallpapers.
-pub const GLASS_TINT: Color32 = Color32::from_rgba_premultiplied(5, 7, 13, 125);
+pub const GLASS_TINT: Color32 = Color32::from_rgba_premultiplied(5, 7, 13, 70);
 const PILL: u8 = 255;
 
 /// Inter SemiBold, for headings and buttons.
@@ -102,8 +102,8 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 pub fn card_with<R>(ui: &mut Ui, margin: Margin, add: impl FnOnce(&mut Ui) -> R) -> R {
     let r = Frame::new()
-        .fill(white(12))
-        .stroke(Stroke::new(1.0, white(22)))
+        .fill(white(18))
+        .stroke(Stroke::new(1.0, white(26)))
         .corner_radius(18)
         .inner_margin(margin)
         .shadow(Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(55) })
@@ -191,14 +191,41 @@ pub fn backdrop(cc: &eframe::CreationContext) -> bool {
     if set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW as u32) != 0 {
         return false;
     }
-    // Title bar in the same dark glass tone, even with "accent colour on title bars" on.
-    set(DWMWA_CAPTION_COLOR, 0x001A_1410);
+    // The window has no system title bar (we draw our own), so ask for Win11 rounded corners.
+    set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND as u32);
     set(DWMWA_BORDER_COLOR, 0x0030_2A26);
-    let m = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+    let m = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 1, cyBottomHeight: 0 };
     unsafe { DwmExtendFrameIntoClientArea(hwnd, &m) == 0 }
 }
 
 #[cfg(not(windows))]
 pub fn backdrop(_cc: &eframe::CreationContext) -> bool {
     false
+}
+
+/// Window caption button, painted (the icon font has no window glyphs).
+/// kind: 0 minimize, 1 maximize, 2 restore, 3 close.
+pub fn caption_button(ui: &mut Ui, kind: u8) -> Response {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(46.0, 32.0), egui::Sense::click());
+    let p = ui.painter();
+    if r.hovered() {
+        p.rect_filled(rect, CornerRadius::same(8), if kind == 3 { Color32::from_rgb(196, 43, 28) } else { white(22) });
+    }
+    let st = Stroke::new(1.0, TEXT);
+    let c = rect.center();
+    let b = egui::Rect::from_center_size(c, egui::vec2(10.0, 10.0));
+    match kind {
+        0 => { p.line_segment([egui::pos2(b.left(), c.y), egui::pos2(b.right(), c.y)], st); }
+        1 => { p.rect_stroke(b, CornerRadius::same(2), st, egui::StrokeKind::Inside); }
+        2 => {
+            p.rect_stroke(b.translate(egui::vec2(-1.5, 1.5)).shrink(1.0), CornerRadius::same(2), st, egui::StrokeKind::Inside);
+            p.line_segment([egui::pos2(b.left() + 1.5, b.top()), egui::pos2(b.right(), b.top())], st);
+            p.line_segment([egui::pos2(b.right(), b.top()), egui::pos2(b.right(), b.bottom() - 1.5)], st);
+        }
+        _ => {
+            p.line_segment([b.left_top(), b.right_bottom()], st);
+            p.line_segment([b.right_top(), b.left_bottom()], st);
+        }
+    }
+    r
 }

@@ -405,8 +405,8 @@ impl App {
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if installing {
-                        ui.add(egui::ProgressBar::new(self.update_prog).desired_width(160.0).fill(theme::ACCENT.gamma_multiply(0.85)).corner_radius(255));
-                        ui.label(RichText::new("Downloading…").color(theme::DIM));
+                        ui.add(egui::ProgressBar::new(self.update_prog).desired_width(120.0).desired_height(6.0).fill(theme::ACCENT.gamma_multiply(0.85)).corner_radius(255));
+                        ui.label(RichText::new(format!("Downloading… {:.0}%", self.update_prog * 100.0)).color(theme::DIM));
                         return;
                     }
                     if ui.add(egui::Button::new("Later").corner_radius(255).min_size(egui::vec2(0.0, 36.0))).clicked() {
@@ -432,12 +432,32 @@ impl App {
     }
 
     /// Top bar: wordmark on the left, centred glass pill with the tabs, status on the right.
-    fn ui_bar(&mut self, ui: &mut egui::Ui) {
+    fn ui_bar(&mut self, ui: &mut egui::Ui, on_edge: bool) {
+        // Whole bar drags the window (added first, so the buttons on top of it win).
+        let maxed = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+        let drag = ui.interact(ui.max_rect().expand(12.0), egui::Id::unique("drag"), egui::Sense::click_and_drag());
+        if drag.double_clicked() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed));
+        } else if drag.is_pointer_button_down_on() && !on_edge {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
         let row = ui
             .horizontal(|ui| {
                 ui.set_min_height(46.0);
                 ui.label(RichText::new("FactForge").family(theme::semibold()).size(19.0).color(theme::ACCENT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if theme::caption_button(ui, 3).clicked() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    if theme::caption_button(ui, if maxed { 2 } else { 1 }).clicked() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed));
+                    }
+                    if theme::caption_button(ui, 0).clicked() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
+                    ui.add_space(10.0);
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     ui.label(RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).small().color(theme::DIM));
                     if self.running() {
                         ui.label(RichText::new("Building a video…").color(theme::DIM));
@@ -954,6 +974,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let on_edge = resize_edges(ui);
         self.poll(&ctx);
         self.auto_daily(&ctx);
         if self.running() || self.tt_busy || self.tools_rx.is_some() || self.claude_test_rx.is_some() {
@@ -965,8 +986,8 @@ impl eframe::App for App {
         egui::Panel::top("bar")
             .resizable(false)
             .show_separator_line(false)
-            .frame(Frame::NONE.inner_margin(Margin { left: 24, right: 24, top: 12, bottom: 4 }))
-            .show(ui, |ui| self.ui_bar(ui));
+            .frame(Frame::NONE.inner_margin(Margin { left: 24, right: 8, top: 8, bottom: 4 }))
+            .show(ui, |ui| self.ui_bar(ui, on_edge));
         if self.update.is_some() && !self.update_later {
             egui::Panel::top("update")
                 .resizable(false)
@@ -982,6 +1003,37 @@ impl eframe::App for App {
             Tab::Help => self.ui_help(ui),
         });
     }
+}
+
+/// Borderless window: 6 px bands on the edges and corners start a native resize.
+fn resize_edges(ui: &mut egui::Ui) -> bool {
+    use egui::{CursorIcon as C, ResizeDirection as D};
+    if ui.input(|i| i.viewport().maximized.unwrap_or(false)) {
+        return false;
+    }
+    let r = ui.ctx().viewport_rect();
+    let (b, k) = (6.0, 10.0); // edge band, corner size
+    let e = |x0: f32, y0: f32, x1: f32, y1: f32| egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
+    // Corners first, so they win over the edge bands they overlap.
+    for (rect, dir, cur) in [
+        (e(r.left(), r.top(), r.left() + k, r.top() + k), D::NorthWest, C::ResizeNorthWest),
+        (e(r.right() - k, r.top(), r.right(), r.top() + k), D::NorthEast, C::ResizeNorthEast),
+        (e(r.left(), r.bottom() - k, r.left() + k, r.bottom()), D::SouthWest, C::ResizeSouthWest),
+        (e(r.right() - k, r.bottom() - k, r.right(), r.bottom()), D::SouthEast, C::ResizeSouthEast),
+        (e(r.left(), r.top(), r.right(), r.top() + b), D::North, C::ResizeNorth),
+        (e(r.left(), r.bottom() - b, r.right(), r.bottom()), D::South, C::ResizeSouth),
+        (e(r.left(), r.top(), r.left() + b, r.bottom()), D::West, C::ResizeWest),
+        (e(r.right() - b, r.top(), r.right(), r.bottom()), D::East, C::ResizeEast),
+    ] {
+        if ui.rect_contains_pointer(rect) {
+            ui.ctx().set_cursor_icon(cur);
+            if ui.input(|i| i.pointer.primary_pressed()) {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+            }
+            return true;
+        }
+    }
+    false
 }
 
 /// Headless mode for testing: `factforge --render plan.json <free|higgsfield> <out_dir>`
@@ -1031,6 +1083,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 860.0])
             .with_min_inner_size([960.0, 680.0])
             .with_title("FactForge")
+            .with_decorations(false) // own glass title bar, see ui_bar
             .with_transparent(true),
         ..Default::default()
     };
