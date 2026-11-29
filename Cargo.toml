@@ -26,3 +26,8 @@ opt-level = 3
 lto = "thin"
 codegen-units = 4
 strip = true
+
+[target.'cfg(windows)'.dependencies]
+# Windows 11 Acrylic backdrop + dark title bar (both already in the dependency tree via winit/eframe).
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Dwm", "Win32_UI_Controls"] }

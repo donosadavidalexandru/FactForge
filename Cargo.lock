@@ -886,6 +886,7 @@ dependencies = [
  "hex",
  "hound",
  "open",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "sha2",
@@ -893,6 +894,7 @@ dependencies = [
  "tiny_http",
  "ureq",
  "urlencoding",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

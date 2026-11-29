@@ -15,7 +15,7 @@ mod tools;
 mod voice;
 
 use config::{Settings, VoiceMode};
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Color32, Frame, Margin, RichText};
 use pipeline::{Event, Meta};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -75,15 +75,27 @@ struct App {
     tt_busy: bool,
     tt_status: String,
     upload: f32,
+    /// Windows 11 Acrylic backdrop is active (window background is transparent).
+    glass: bool,
+    /// Width of the tab pill last frame, used to centre it.
+    pill_w: f32,
 }
 
 impl App {
-    fn new() -> App {
+    fn new(glass: bool) -> App {
         let s = Settings::load();
         let lib = pipeline::library(&s.output_dir());
+        // Dev aid for screenshots: FACTFORGE_TAB=library|post|settings|help opens that tab.
+        let tab = match std::env::var("FACTFORGE_TAB").as_deref() {
+            Ok("library") => Tab::Library,
+            Ok("post") => Tab::Post,
+            Ok("settings") => Tab::Settings,
+            Ok("help") => Tab::Help,
+            _ => Tab::Create,
+        };
         App {
             s,
-            tab: Tab::Create,
+            tab,
             topic: String::new(),
             job_rx: None,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -112,6 +124,8 @@ impl App {
             tt_busy: false,
             tt_status: String::new(),
             upload: 0.0,
+            glass,
+            pill_w: 560.0,
         }
     }
 
@@ -304,73 +318,151 @@ impl App {
     }
 
     // ------------------------------------------------------------------ tabs
+    fn set_tab(&mut self, t: Tab) {
+        self.tab = t;
+        if t == Tab::Library {
+            self.lib = pipeline::library(&self.s.output_dir());
+        }
+    }
+
+    /// Top bar: wordmark on the left, centred glass pill with the tabs, status on the right.
+    fn ui_bar(&mut self, ui: &mut egui::Ui) {
+        let row = ui
+            .horizontal(|ui| {
+                ui.set_min_height(46.0);
+                ui.label(RichText::new("FactForge").family(theme::semibold()).size(19.0).color(theme::ACCENT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).small().color(theme::DIM));
+                    if self.running() {
+                        ui.label(RichText::new("Building a video…").color(theme::DIM));
+                        ui.spinner();
+                    }
+                });
+            })
+            .response
+            .rect;
+        // The pill is centred on the whole window using its width from the previous frame.
+        let rect = egui::Rect::from_center_size(row.center(), egui::vec2(self.pill_w, row.height()));
+        let pill = ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+            theme::pill(ui, |ui| {
+                for (t, icon, name) in [
+                    (Tab::Create, icons::CREATE, "Create"),
+                    (Tab::Library, icons::LIBRARY, "Library"),
+                    (Tab::Post, icons::SEND, "Review & Post"),
+                    (Tab::Settings, icons::SETTINGS, "Settings"),
+                    (Tab::Help, icons::HELP, "Help"),
+                ] {
+                    if theme::segment(ui, self.tab == t, format!("{icon}  {name}")).clicked() {
+                        self.set_tab(t);
+                    }
+                }
+            })
+            .response
+            .rect
+        });
+        let w = pill.inner.width();
+        if (w - self.pill_w).abs() > 0.5 {
+            self.pill_w = w;
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn ui_create(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        ui.columns(2, |cols| {
-            let ui = &mut cols[0];
-            ui.heading("New video");
-            ui.add_space(6.0);
-            ui.label("Topic (optional — leave empty and Claude picks a fresh world fact):");
-            ui.add(egui::TextEdit::singleline(&mut self.topic).hint_text("e.g. Japan, volcanoes, the Sahara").desired_width(f32::INFINITY));
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label("Voice:");
-                ui.radio_value(&mut self.s.voice_mode, VoiceMode::Free, "Free (Piper, offline)");
-                ui.radio_value(&mut self.s.voice_mode, VoiceMode::Higgsfield, "Higgsfield (≈1.4 credits)");
+        // Preview card on the right, sized so a 9:16 frame fills the height.
+        let img_h = (ui.available_height() - 92.0).max(260.0);
+        let img = egui::vec2(img_h * 9.0 / 16.0, img_h);
+        egui::Panel::right("preview")
+            .resizable(false)
+            .exact_size(img.x + 40.0 + 20.0)
+            .frame(Frame::NONE.inner_margin(Margin { left: 20, ..Default::default() }))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                theme::card(ui, |ui| {
+                    theme::title(ui, icons::FILM, "Live preview");
+                    match &self.preview {
+                        Some(t) => {
+                            ui.add(egui::Image::new(t).fit_to_exact_size(img).corner_radius(14));
+                        }
+                        None => {
+                            let (r, _) = ui.allocate_exact_size(img, egui::Sense::hover());
+                            ui.painter().rect_filled(r, 14.0, Color32::from_black_alpha(70));
+                            ui.painter().text(r.center() - egui::vec2(0.0, 22.0), egui::Align2::CENTER_CENTER, icons::FILM, egui::FontId::proportional(30.0), theme::DIM);
+                            ui.painter().text(
+                                r.center() + egui::vec2(0.0, 18.0),
+                                egui::Align2::CENTER_CENTER,
+                                "Frames appear here\nwhile the video is built",
+                                egui::FontId::proportional(14.0),
+                                theme::DIM,
+                            );
+                        }
+                    }
+                });
             });
-            ui.add_space(8.0);
+
+        theme::card(ui, |ui| {
+            theme::title(ui, icons::SPARKLES, "New video");
+            ui.label(RichText::new("Topic (optional — leave empty and Claude picks a fresh world fact)").color(theme::DIM));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.topic)
+                    .hint_text("e.g. Japan, volcanoes, the Sahara")
+                    .desired_width(f32::INFINITY)
+                    .margin(egui::vec2(12.0, 9.0)),
+            );
             ui.horizontal(|ui| {
-                let go = ui.add_enabled(!self.running(), egui::Button::new(RichText::new(format!("{}  Generate video", icons::PLAY)).size(18.0)));
-                if go.clicked() {
+                ui.set_min_height(42.0); // row as tall as the pill, so the label centres on it
+                ui.label(RichText::new("Voice").color(theme::DIM));
+                theme::pill(ui, |ui| {
+                    for (m, name) in [(VoiceMode::Free, "Free (Piper, offline)"), (VoiceMode::Higgsfield, "Higgsfield (≈1.4 credits)")] {
+                        if theme::segment(ui, self.s.voice_mode == m, name).clicked() {
+                            self.s.voice_mode = m;
+                        }
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!self.running(), theme::primary(format!("{}  Generate video", icons::PLAY))).clicked() {
                     self.s.save();
                     self.start_job(&ctx);
                 }
-                if self.running() && ui.button("Stop").clicked() {
+                if self.running()
+                    && ui.add(egui::Button::new(format!("{}  Stop", icons::STOP)).corner_radius(255).min_size(egui::vec2(0.0, 40.0))).clicked()
+                {
                     self.cancel.store(true, Ordering::Relaxed);
                 }
             });
-            ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui.checkbox(&mut self.s.auto_daily, "Make one video every day at").changed() {
                     self.s.save();
                 }
-                if ui.add(egui::TextEdit::singleline(&mut self.s.auto_time).desired_width(50.0)).lost_focus() {
+                if ui.add(egui::TextEdit::singleline(&mut self.s.auto_time).desired_width(64.0)).lost_focus() {
                     self.s.save();
                 }
-                ui.label("(while FactForge is open)");
+                ui.label(RichText::new("(while FactForge is open)").color(theme::DIM));
             });
-            ui.separator();
+        });
+        ui.add_space(16.0);
+        theme::card(ui, |ui| {
+            ui.set_min_height(ui.available_height() - 40.0);
+            theme::title(ui, icons::BUSY, "Progress");
+            ui.spacing_mut().item_spacing.y = 4.0;
             for (i, name) in STAGES.iter().enumerate() {
                 let p = self.stages[i];
-                let icon = if p >= 1.0 { icons::OK } else if self.running() && (i == 0 || self.stages[i - 1] >= 1.0) { icons::BUSY } else { icons::PENDING };
+                let active = self.running() && p < 1.0 && (i == 0 || self.stages[i - 1] >= 1.0);
+                let (icon, color) = if p >= 1.0 { (icons::OK, theme::GOOD) } else if active { (icons::BUSY, theme::ACCENT) } else { (icons::PENDING, theme::DIM) };
                 ui.horizontal(|ui| {
-                    ui.label(format!("{icon} {name}"));
+                    ui.label(RichText::new(icon).size(16.0).color(color));
+                    ui.label(RichText::new(*name).color(if p >= 1.0 || active { theme::TEXT } else { theme::DIM }));
                     if i == 2 && p > 0.0 && p < 1.0 {
-                        ui.add(egui::ProgressBar::new(p).show_percentage());
+                        ui.add(egui::ProgressBar::new(p).show_percentage().fill(theme::ACCENT.gamma_multiply(0.85)).corner_radius(255).desired_height(16.0));
                     }
                 });
             }
             ui.separator();
-            egui::ScrollArea::vertical().stick_to_bottom(true).max_height(ui.available_height()).show(ui, |ui| {
+            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
                 for l in &self.log {
-                    ui.label(RichText::new(l).monospace().size(12.0));
-                }
-            });
-
-            let ui = &mut cols[1];
-            ui.vertical_centered(|ui| {
-                ui.heading("Live preview");
-                let h = (ui.available_height() - 10.0).clamp(300.0, 900.0);
-                let size = egui::vec2(h * 9.0 / 16.0, h);
-                match &self.preview {
-                    Some(t) => {
-                        ui.add(egui::Image::new(t).fit_to_exact_size(size));
-                    }
-                    None => {
-                        let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                        ui.painter().rect_filled(r, 12.0, Color32::from_rgb(12, 20, 44));
-                        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "frames appear here\nwhile the video is built", egui::FontId::proportional(16.0), Color32::GRAY);
-                    }
+                    ui.label(RichText::new(l).monospace().color(theme::DIM));
                 }
             });
         });
@@ -380,31 +472,45 @@ impl App {
         let ctx = ui.ctx().clone();
         ui.horizontal(|ui| {
             ui.heading("Library");
-            if ui.button(format!("{} Refresh", icons::REFRESH)).clicked() {
-                self.lib = pipeline::library(&self.s.output_dir());
-            }
-            if ui.button(format!("{} Open folder", icons::FOLDER)).clicked() {
-                let _ = open::that(self.s.output_dir());
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(format!("{}  Open folder", icons::FOLDER)).clicked() {
+                    let _ = open::that(self.s.output_dir());
+                }
+                if ui.button(format!("{}  Refresh", icons::REFRESH)).clicked() {
+                    self.lib = pipeline::library(&self.s.output_dir());
+                }
+            });
         });
-        ui.separator();
+        ui.add_space(6.0);
         let mut pick: Option<PathBuf> = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        theme::scroll(ui, |ui| {
             if self.lib.is_empty() {
-                ui.label("No videos yet.");
+                theme::card(ui, |ui| {
+                    ui.label(RichText::new(format!("{}  No videos yet. Make one on the Create tab.", icons::FILM)).color(theme::DIM));
+                });
             }
             for (dir, m) in &self.lib {
-                ui.horizontal(|ui| {
-                    let status = if m.posted { format!("posted ({})", m.post_status) } else { "not posted".into() };
-                    ui.label(RichText::new(&m.title).strong());
-                    ui.label(format!("· {} · {:.0}s · {} voice · {status}", m.created, m.duration, m.voice));
-                    if ui.button(format!("{} Play", icons::PLAY)).clicked() {
-                        let _ = open::that(dir.join("video.mp4"));
-                    }
-                    if ui.button("Review & Post").clicked() {
-                        pick = Some(dir.clone());
-                    }
+                theme::card_with(ui, Margin::symmetric(18, 14), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(icons::FILM).size(22.0).color(theme::DIM));
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.label(RichText::new(&m.title).family(theme::semibold()).size(15.5).color(theme::TEXT));
+                            ui.label(RichText::new(format!("{} · {:.0}s · {} voice", m.created, m.duration, m.voice)).small().color(theme::DIM));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add(egui::Button::new(format!("{}  Review & Post", icons::SEND)).corner_radius(255)).clicked() {
+                                pick = Some(dir.clone());
+                            }
+                            if ui.add(egui::Button::new(format!("{}  Play", icons::PLAY)).corner_radius(255)).clicked() {
+                                let _ = open::that(dir.join("video.mp4"));
+                            }
+                            let (txt, col) = if m.posted { (format!("{}  Posted ({})", icons::OK, m.post_status), theme::GOOD) } else { ("Not posted".into(), theme::DIM) };
+                            ui.label(RichText::new(txt).small().color(col));
+                        });
+                    });
                 });
+                ui.add_space(8.0);
             }
         });
         if let Some(d) = pick {
@@ -416,234 +522,297 @@ impl App {
     fn ui_post(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         ui.heading("Review & Post to TikTok");
+        ui.add_space(4.0);
         let connected = tiktok::load_token().is_some();
-        ui.horizontal(|ui| {
-            if connected {
-                ui.label(format!("{} TikTok account connected", icons::OK));
-                if ui.add_enabled(!self.tt_busy, egui::Button::new("Load account")).clicked() {
+        theme::card_with(ui, Margin::symmetric(18, 12), |ui| {
+            ui.horizontal(|ui| {
+                if connected {
+                    ui.label(RichText::new(format!("{}  TikTok account connected", icons::OK)).color(theme::GOOD));
+                    if ui.add_enabled(!self.tt_busy, egui::Button::new(format!("{}  Load account", icons::USER)).corner_radius(255)).clicked() {
+                        self.tt_spawn(&ctx, |s, tx| {
+                            let _ = tx.send(TtMsg::Creator(tiktok::creator_info(s).map_err(|e| format!("{e:#}"))));
+                        });
+                    }
+                    if ui.add(egui::Button::new("Disconnect").corner_radius(255)).clicked() {
+                        tiktok::disconnect();
+                        self.creator = None;
+                    }
+                } else if ui.add_enabled(!self.tt_busy, egui::Button::new(format!("{}  Connect TikTok account", icons::USER)).corner_radius(255)).clicked() {
                     self.tt_spawn(&ctx, |s, tx| {
-                        let _ = tx.send(TtMsg::Creator(tiktok::creator_info(s).map_err(|e| format!("{e:#}"))));
+                        let r = tiktok::connect(s).map(|_| ()).map_err(|e| format!("{e:#}"));
+                        let _ = tx.send(TtMsg::Connected(r));
                     });
                 }
-                if ui.button("Disconnect").clicked() {
-                    tiktok::disconnect();
-                    self.creator = None;
+                if !self.tt_status.is_empty() {
+                    ui.label(RichText::new(&self.tt_status).color(theme::DIM));
                 }
-            } else if ui.add_enabled(!self.tt_busy, egui::Button::new("Connect TikTok account")).clicked() {
-                self.tt_spawn(&ctx, |s, tx| {
-                    let r = tiktok::connect(s).map(|_| ()).map_err(|e| format!("{e:#}"));
-                    let _ = tx.send(TtMsg::Connected(r));
-                });
-            }
+            });
         });
-        if !self.tt_status.is_empty() {
-            ui.label(&self.tt_status);
-        }
-        ui.separator();
+        ui.add_space(14.0);
         let Some(dir) = self.sel.clone() else {
-            ui.label("Pick a video in the Library first.");
+            theme::card(ui, |ui| {
+                ui.label(RichText::new(format!("{}  Pick a video in the Library first.", icons::LIBRARY)).color(theme::DIM));
+            });
             return;
         };
         let meta = self.lib.iter().find(|(p, _)| *p == dir).map(|(_, m)| m.clone()).unwrap_or_default();
-        ui.columns(2, |cols| {
-            let ui = &mut cols[0];
-            if let Some(t) = &self.cover {
-                ui.add(egui::Image::new(t).fit_to_exact_size(egui::vec2(270.0, 480.0)));
-            }
-            if ui.button(format!("{} Watch the full video", icons::PLAY)).clicked() {
-                let _ = open::that(dir.join("video.mp4"));
-            }
-
-            let ui = &mut cols[1];
-            ui.label(RichText::new(&meta.title).strong().size(18.0));
-            if let Some(c) = &self.creator {
-                ui.label(format!("Account: {} (@{})", c.nickname, c.username));
-                if c.max_duration_sec > 0 && meta.duration > c.max_duration_sec as f64 {
-                    ui.colored_label(Color32::RED, format!("This video is longer than your account allows ({} s).", c.max_duration_sec));
-                }
-            } else if connected {
-                ui.label("Press “Load account” to see who you are posting as.");
-            }
-            ui.add_space(6.0);
-            ui.label("Description:");
-            ui.add(egui::TextEdit::multiline(&mut self.post_text).desired_rows(5).desired_width(f32::INFINITY));
-            ui.label(RichText::new(format!("{}/2200", self.post_text.encode_utf16().count())).small());
-            ui.add_space(6.0);
-            let opts: Vec<String> = self.creator.as_ref().map(|c| c.privacy_options.clone()).unwrap_or_default();
-            ui.horizontal(|ui| {
-                ui.label("Who can view this video:");
-                egui::ComboBox::from_id_salt("privacy")
-                    .selected_text(self.privacy.as_deref().map(tiktok::privacy_label).unwrap_or("Select…"))
-                    .show_ui(ui, |ui| {
-                        for o in &opts {
-                            let disabled = self.brand_paid && o == "SELF_ONLY";
-                            ui.add_enabled_ui(!disabled, |ui| {
-                                ui.selectable_value(&mut self.privacy, Some(o.clone()), tiktok::privacy_label(o));
-                            });
+        egui::Panel::left("cover")
+            .resizable(false)
+            .exact_size(270.0 + 40.0 + 20.0)
+            .frame(Frame::NONE.inner_margin(Margin { right: 20, ..Default::default() }))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                theme::card(ui, |ui| {
+                    if let Some(t) = &self.cover {
+                        ui.add(egui::Image::new(t).fit_to_exact_size(egui::vec2(270.0, 480.0)).corner_radius(14));
+                    }
+                    ui.vertical_centered(|ui| {
+                        if ui.add(egui::Button::new(format!("{}  Watch the full video", icons::PLAY)).corner_radius(255)).clicked() {
+                            let _ = open::that(dir.join("video.mp4"));
                         }
                     });
-            });
-            let c = self.creator.clone().unwrap_or_default();
-            ui.add_enabled(!c.comment_disabled, egui::Checkbox::new(&mut self.allow_comment, "Allow comments"));
-            ui.add_enabled(!c.duet_disabled, egui::Checkbox::new(&mut self.allow_duet, "Allow Duet"));
-            ui.add_enabled(!c.stitch_disabled, egui::Checkbox::new(&mut self.allow_stitch, "Allow Stitch"));
-            ui.checkbox(&mut self.aigc, "Label as AI-generated content");
-            ui.checkbox(&mut self.disclose, "Disclose commercial content");
-            if self.disclose {
-                ui.indent("brand", |ui| {
-                    ui.checkbox(&mut self.brand_own, "Your brand (labelled “Promotional content”)");
-                    ui.checkbox(&mut self.brand_paid, "Branded content (labelled “Paid partnership”)");
                 });
-                if self.brand_paid && self.privacy.as_deref() == Some("SELF_ONLY") {
-                    self.privacy = None;
+            });
+
+        theme::scroll(ui, |ui| {
+            theme::card(ui, |ui| {
+                ui.label(RichText::new(&meta.title).family(theme::semibold()).size(19.0).color(theme::TEXT));
+                if let Some(c) = &self.creator {
+                    ui.label(RichText::new(format!("{}  Account: {} (@{})", icons::USER, c.nickname, c.username)).color(theme::DIM));
+                    if c.max_duration_sec > 0 && meta.duration > c.max_duration_sec as f64 {
+                        ui.colored_label(theme::BAD, format!("{}  This video is longer than your account allows ({} s).", icons::WARN, c.max_duration_sec));
+                    }
+                } else if connected {
+                    ui.label(RichText::new("Press “Load account” to see who you are posting as.").color(theme::DIM));
                 }
-            }
-            ui.add_space(6.0);
-            let consent = if self.brand_paid {
-                "By posting, you agree to TikTok's Branded Content Policy and Music Usage Confirmation."
-            } else {
-                "By posting, you agree to TikTok's Music Usage Confirmation."
-            };
-            ui.label(RichText::new(consent).small());
-            ui.hyperlink_to("Music Usage Confirmation", "https://www.tiktok.com/legal/page/global/music-usage-confirmation/en");
-            ui.add_space(6.0);
-            let disclose_ok = !self.disclose || self.brand_own || self.brand_paid;
-            let can_post = connected && self.creator.is_some() && self.privacy.is_some() && disclose_ok && !self.tt_busy && !meta.posted;
-            ui.horizontal(|ui| {
-                if ui.add_enabled(can_post, egui::Button::new(RichText::new("Post to TikTok").size(18.0))).clicked() {
-                    let o = tiktok::PostOptions {
-                        title: self.post_text.clone(),
-                        privacy_level: self.privacy.clone().unwrap(),
-                        disable_comment: !self.allow_comment,
-                        disable_duet: !self.allow_duet,
-                        disable_stitch: !self.allow_stitch,
-                        cover_ms: meta.cover_ms,
-                        is_aigc: self.aigc,
-                        brand_organic: self.disclose && self.brand_own,
-                        brand_content: self.disclose && self.brand_paid,
-                    };
-                    let video = dir.join("video.mp4");
-                    self.upload = 0.0;
-                    self.tt_status = "Uploading…".into();
-                    self.tt_spawn(&ctx, move |s, tx| {
-                        let tx2 = tx.clone();
-                        let r = tiktok::post_video(s, &video, &o, &move |p| {
-                            let _ = tx2.send(TtMsg::Upload(p));
+                ui.add_space(6.0);
+                ui.label(RichText::new("Description").color(theme::DIM));
+                ui.add(egui::TextEdit::multiline(&mut self.post_text).desired_rows(5).desired_width(f32::INFINITY).margin(egui::vec2(12.0, 10.0)));
+                ui.label(RichText::new(format!("{}/2200", self.post_text.encode_utf16().count())).small().color(theme::DIM));
+                ui.add_space(6.0);
+                let opts: Vec<String> = self.creator.as_ref().map(|c| c.privacy_options.clone()).unwrap_or_default();
+                ui.horizontal(|ui| {
+                    ui.label("Who can view this video");
+                    egui::ComboBox::from_id_salt("privacy")
+                        .selected_text(self.privacy.as_deref().map(tiktok::privacy_label).unwrap_or("Select…"))
+                        .show_ui(ui, |ui| {
+                            for o in &opts {
+                                let disabled = self.brand_paid && o == "SELF_ONLY";
+                                ui.add_enabled_ui(!disabled, |ui| {
+                                    ui.selectable_value(&mut self.privacy, Some(o.clone()), tiktok::privacy_label(o));
+                                });
+                            }
                         });
-                        let _ = tx.send(TtMsg::Posted(r.map_err(|e| format!("{e:#}"))));
+                });
+                let c = self.creator.clone().unwrap_or_default();
+                ui.add_enabled(!c.comment_disabled, egui::Checkbox::new(&mut self.allow_comment, "Allow comments"));
+                ui.add_enabled(!c.duet_disabled, egui::Checkbox::new(&mut self.allow_duet, "Allow Duet"));
+                ui.add_enabled(!c.stitch_disabled, egui::Checkbox::new(&mut self.allow_stitch, "Allow Stitch"));
+                ui.checkbox(&mut self.aigc, "Label as AI-generated content");
+                ui.checkbox(&mut self.disclose, "Disclose commercial content");
+                if self.disclose {
+                    ui.indent("brand", |ui| {
+                        ui.checkbox(&mut self.brand_own, "Your brand (labelled “Promotional content”)");
+                        ui.checkbox(&mut self.brand_paid, "Branded content (labelled “Paid partnership”)");
                     });
+                    if self.brand_paid && self.privacy.as_deref() == Some("SELF_ONLY") {
+                        self.privacy = None;
+                    }
                 }
-                if meta.posted && !meta.publish_id.is_empty() && ui.add_enabled(!self.tt_busy, egui::Button::new("Check status")).clicked() {
-                    let id = meta.publish_id.clone();
-                    self.tt_spawn(&ctx, move |s, tx| {
-                        let _ = tx.send(TtMsg::Status(tiktok::status(s, &id).map_err(|e| format!("{e:#}"))));
-                    });
+                ui.separator();
+                let consent = if self.brand_paid {
+                    "By posting, you agree to TikTok's Branded Content Policy and Music Usage Confirmation."
+                } else {
+                    "By posting, you agree to TikTok's Music Usage Confirmation."
+                };
+                ui.label(RichText::new(consent).color(theme::DIM));
+                ui.hyperlink_to("Music Usage Confirmation", "https://www.tiktok.com/legal/page/global/music-usage-confirmation/en");
+                ui.add_space(6.0);
+                let disclose_ok = !self.disclose || self.brand_own || self.brand_paid;
+                let can_post = connected && self.creator.is_some() && self.privacy.is_some() && disclose_ok && !self.tt_busy && !meta.posted;
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(can_post, theme::primary(format!("{}  Post to TikTok", icons::UPLOAD))).clicked() {
+                        let o = tiktok::PostOptions {
+                            title: self.post_text.clone(),
+                            privacy_level: self.privacy.clone().unwrap(),
+                            disable_comment: !self.allow_comment,
+                            disable_duet: !self.allow_duet,
+                            disable_stitch: !self.allow_stitch,
+                            cover_ms: meta.cover_ms,
+                            is_aigc: self.aigc,
+                            brand_organic: self.disclose && self.brand_own,
+                            brand_content: self.disclose && self.brand_paid,
+                        };
+                        let video = dir.join("video.mp4");
+                        self.upload = 0.0;
+                        self.tt_status = "Uploading…".into();
+                        self.tt_spawn(&ctx, move |s, tx| {
+                            let tx2 = tx.clone();
+                            let r = tiktok::post_video(s, &video, &o, &move |p| {
+                                let _ = tx2.send(TtMsg::Upload(p));
+                            });
+                            let _ = tx.send(TtMsg::Posted(r.map_err(|e| format!("{e:#}"))));
+                        });
+                    }
+                    if meta.posted
+                        && !meta.publish_id.is_empty()
+                        && ui.add_enabled(!self.tt_busy, egui::Button::new(format!("{}  Check status", icons::REFRESH)).corner_radius(255)).clicked()
+                    {
+                        let id = meta.publish_id.clone();
+                        self.tt_spawn(&ctx, move |s, tx| {
+                            let _ = tx.send(TtMsg::Status(tiktok::status(s, &id).map_err(|e| format!("{e:#}"))));
+                        });
+                    }
+                });
+                if self.tt_busy && self.upload > 0.0 && self.upload < 1.0 {
+                    ui.add(egui::ProgressBar::new(self.upload).show_percentage().fill(theme::ACCENT.gamma_multiply(0.85)).corner_radius(255));
+                }
+                let note = if meta.posted {
+                    "This video has already been sent to TikTok."
+                } else if !connected || self.creator.is_none() {
+                    "Connect your account and load it to post."
+                } else if self.privacy.is_none() {
+                    "Choose who can view the video to enable posting."
+                } else {
+                    ""
+                };
+                if !note.is_empty() {
+                    ui.label(RichText::new(note).small().color(theme::DIM));
                 }
             });
-            if self.tt_busy && self.upload > 0.0 && self.upload < 1.0 {
-                ui.add(egui::ProgressBar::new(self.upload).show_percentage());
-            }
-            if meta.posted {
-                ui.label("This video has already been sent to TikTok.");
-            }
-            if !connected || self.creator.is_none() {
-                ui.label(RichText::new("Connect your account and load it to post.").small());
-            } else if self.privacy.is_none() {
-                ui.label(RichText::new("Choose who can view the video to enable posting.").small());
-            }
         });
     }
 
     fn ui_settings(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        ui.heading("Settings");
         let mut changed = false;
-        egui::Grid::new("settings").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-            let mut row = |ui: &mut egui::Ui, label: &str, v: &mut String, hint: &str| {
-                ui.label(label);
-                changed |= ui.add(egui::TextEdit::singleline(v).hint_text(hint).desired_width(420.0)).changed();
-                ui.end_row();
-            };
-            row(ui, "Claude Code command", &mut self.s.claude_cmd, "claude");
-            row(ui, "Claude model (optional)", &mut self.s.claude_model, "opus / sonnet — empty = default");
-            row(ui, "Higgsfield server name", &mut self.s.higgsfield_server, "higgsfield");
-            row(ui, "Higgsfield voice id", &mut self.s.higgsfield_voice_id, "");
-            row(ui, "Series name", &mut self.s.series_name, "WORLD FACT");
-            row(ui, "Output folder", &mut self.s.output_dir, "");
-            row(ui, "ffmpeg path (optional)", &mut self.s.ffmpeg_path, "auto");
-            row(ui, "Piper path (optional)", &mut self.s.piper_path, "auto");
-            row(ui, "Piper voice model (optional)", &mut self.s.piper_model, "auto (en_US ryan)");
-            row(ui, "Piper extra arguments", &mut self.s.piper_args, "");
-            row(ui, "TikTok client key", &mut self.s.tiktok_client_key, "from developers.tiktok.com");
-            ui.label("TikTok client secret");
-            changed |= ui.add(egui::TextEdit::singleline(&mut self.s.tiktok_client_secret).password(true).desired_width(420.0)).changed();
-            ui.end_row();
-            ui.label("TikTok redirect port");
-            changed |= ui.add(egui::DragValue::new(&mut self.s.tiktok_port).range(1024..=65535)).changed();
-            ui.end_row();
-            ui.label("Next video number");
-            changed |= ui.add(egui::DragValue::new(&mut self.s.fact_counter).range(1..=100000)).changed();
-            ui.end_row();
+        theme::scroll(ui, |ui| {
+            ui.heading("Settings");
+            ui.add_space(4.0);
+            theme::card(ui, |ui| {
+                theme::title(ui, icons::SPARKLES, "Claude Code");
+                grid(ui, "g_claude", |ui| {
+                    changed |= field(ui, "Claude Code command", &mut self.s.claude_cmd, "claude");
+                    changed |= field(ui, "Claude model (optional)", &mut self.s.claude_model, "opus / sonnet — empty = default");
+                });
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(self.claude_test_rx.is_none(), egui::Button::new("Test Claude Code").corner_radius(255)).clicked() {
+                        let (tx, rx) = channel();
+                        let s = self.s.clone();
+                        let c = ctx.clone();
+                        self.claude_test = "Asking Claude Code…".into();
+                        std::thread::spawn(move || {
+                            let r = claude::run(&s, "Reply with exactly: FactForge OK", "", std::time::Duration::from_secs(120));
+                            let _ = tx.send(match r { Ok(t) => format!("{} {}", icons::OK, t.trim()), Err(e) => format!("{} {e:#}", icons::ERROR) });
+                            c.request_repaint();
+                        });
+                        self.claude_test_rx = Some(rx);
+                    }
+                    ui.label(&self.claude_test);
+                });
+            });
+            ui.add_space(14.0);
+            theme::card(ui, |ui| {
+                theme::title(ui, icons::USER, "Voice");
+                grid(ui, "g_voice", |ui| {
+                    changed |= field(ui, "Higgsfield server name", &mut self.s.higgsfield_server, "higgsfield");
+                    changed |= field(ui, "Higgsfield voice id", &mut self.s.higgsfield_voice_id, "");
+                    changed |= field(ui, "Piper path (optional)", &mut self.s.piper_path, "auto");
+                    changed |= field(ui, "Piper voice model (optional)", &mut self.s.piper_model, "auto (en_US ryan)");
+                    changed |= field(ui, "Piper extra arguments", &mut self.s.piper_args, "");
+                });
+            });
+            ui.add_space(14.0);
+            theme::card(ui, |ui| {
+                theme::title(ui, icons::FILM, "Video");
+                grid(ui, "g_video", |ui| {
+                    changed |= field(ui, "Series name", &mut self.s.series_name, "WORLD FACT");
+                    changed |= field(ui, "Output folder", &mut self.s.output_dir, "");
+                    changed |= field(ui, "ffmpeg path (optional)", &mut self.s.ffmpeg_path, "auto");
+                    ui.label(RichText::new("Next video number").color(theme::DIM));
+                    changed |= ui.add(egui::DragValue::new(&mut self.s.fact_counter).range(1..=100000)).changed();
+                    ui.end_row();
+                });
+            });
+            ui.add_space(14.0);
+            theme::card(ui, |ui| {
+                theme::title(ui, icons::SEND, "TikTok");
+                grid(ui, "g_tiktok", |ui| {
+                    changed |= field(ui, "TikTok client key", &mut self.s.tiktok_client_key, "from developers.tiktok.com");
+                    ui.label(RichText::new("TikTok client secret").color(theme::DIM));
+                    changed |= ui.add(egui::TextEdit::singleline(&mut self.s.tiktok_client_secret).password(true).desired_width(FIELD_W)).changed();
+                    ui.end_row();
+                    ui.label(RichText::new("TikTok redirect port").color(theme::DIM));
+                    changed |= ui.add(egui::DragValue::new(&mut self.s.tiktok_port).range(1024..=65535)).changed();
+                    ui.end_row();
+                });
+                ui.label(RichText::new(format!("Redirect URI to register on TikTok: http://localhost:{}/callback/", self.s.tiktok_port)).small().color(theme::DIM));
+            });
+            ui.add_space(14.0);
+            theme::card(ui, |ui| {
+                theme::title(ui, icons::DOWNLOAD, "Tools");
+                ui.horizontal(|ui| {
+                    let busy = self.tools_rx.is_some();
+                    if ui.add_enabled(!busy, egui::Button::new(format!("{}  Download tools (ffmpeg + free voice)", icons::DOWNLOAD)).corner_radius(255)).clicked() {
+                        let (tx, rx) = channel();
+                        let c = ctx.clone();
+                        std::thread::spawn(move || {
+                            let tx2 = tx.clone();
+                            let c2 = c.clone();
+                            let r = tools::install_all(&move |m, p| {
+                                let _ = tx2.send((m, p, None));
+                                c2.request_repaint();
+                            });
+                            let _ = tx.send((String::from("Tools ready"), 1.0, Some(r.map_err(|e| format!("{e:#}")))));
+                            c.request_repaint();
+                        });
+                        self.tools_rx = Some(rx);
+                    }
+                    let state = |ok: bool| if ok { RichText::new(format!("{} ready", icons::OK)).color(theme::GOOD) } else { RichText::new("missing").color(theme::BAD) };
+                    ui.label(RichText::new("ffmpeg").color(theme::DIM));
+                    ui.label(state(tools::ffmpeg_ready()));
+                    ui.label(RichText::new("· free voice").color(theme::DIM));
+                    ui.label(state(tools::piper_ready()));
+                });
+                if !self.tools_status.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(&self.tools_status);
+                        if self.tools_rx.is_some() {
+                            ui.add(egui::ProgressBar::new(self.tools_prog).show_percentage().desired_width(200.0).fill(theme::ACCENT.gamma_multiply(0.85)).corner_radius(255));
+                        }
+                    });
+                }
+            });
         });
-        ui.label(RichText::new(format!("Redirect URI to register on TikTok: http://localhost:{}/callback/", self.s.tiktok_port)).small());
         if changed {
             self.s.save();
         }
-        ui.separator();
-        ui.horizontal(|ui| {
-            let busy = self.tools_rx.is_some();
-            if ui.add_enabled(!busy, egui::Button::new(format!("{} Download tools (ffmpeg + free voice)", icons::DOWNLOAD))).clicked() {
-                let (tx, rx) = channel();
-                let c = ctx.clone();
-                std::thread::spawn(move || {
-                    let tx2 = tx.clone();
-                    let c2 = c.clone();
-                    let r = tools::install_all(&move |m, p| {
-                        let _ = tx2.send((m, p, None));
-                        c2.request_repaint();
-                    });
-                    let _ = tx.send((String::from("Tools ready"), 1.0, Some(r.map_err(|e| format!("{e:#}")))));
-                    c.request_repaint();
-                });
-                self.tools_rx = Some(rx);
-            }
-            ui.label(format!(
-                "ffmpeg: {} · free voice: {}",
-                if tools::ffmpeg_ready() { icons::OK } else { "missing" },
-                if tools::piper_ready() { icons::OK } else { "missing" }
-            ));
-        });
-        if !self.tools_status.is_empty() {
-            ui.horizontal(|ui| {
-                ui.label(&self.tools_status);
-                if self.tools_rx.is_some() {
-                    ui.add(egui::ProgressBar::new(self.tools_prog).show_percentage().desired_width(200.0));
-                }
-            });
-        }
-        ui.horizontal(|ui| {
-            if ui.add_enabled(self.claude_test_rx.is_none(), egui::Button::new("Test Claude Code")).clicked() {
-                let (tx, rx) = channel();
-                let s = self.s.clone();
-                let c = ctx.clone();
-                self.claude_test = "Asking Claude Code…".into();
-                std::thread::spawn(move || {
-                    let r = claude::run(&s, "Reply with exactly: FactForge OK", "", std::time::Duration::from_secs(120));
-                    let _ = tx.send(match r { Ok(t) => format!("{} {}", icons::OK, t.trim()), Err(e) => format!("{} {e:#}", icons::ERROR) });
-                    c.request_repaint();
-                });
-                self.claude_test_rx = Some(rx);
-            }
-            ui.label(&self.claude_test);
-        });
     }
 
     fn ui_help(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.heading("Setup (once)");
-            ui.label(HELP);
+        theme::scroll(ui, |ui| {
+            ui.heading("Help");
+            ui.add_space(4.0);
+            theme::card(ui, |ui| {
+                theme::title(ui, icons::HELP, "Setup (once)");
+                ui.label(HELP);
+            });
         });
     }
+}
+
+const FIELD_W: f32 = 440.0;
+
+/// Two-column settings grid: dim labels on the left, inputs on the right.
+fn grid(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Grid::new(id).num_columns(2).spacing([18.0, 10.0]).min_col_width(200.0).show(ui, add);
+}
+
+fn field(ui: &mut egui::Ui, label: &str, v: &mut String, hint: &str) -> bool {
+    ui.label(RichText::new(label).color(theme::DIM));
+    let changed = ui.add(egui::TextEdit::singleline(v).hint_text(hint).desired_width(FIELD_W)).changed();
+    ui.end_row();
+    changed
 }
 
 const HELP: &str = "1. Settings → “Download tools”. This fetches ffmpeg (video encoding) and the free Piper voice.
@@ -672,6 +841,11 @@ Daily automation: on the Create tab tick “Make one video every day at …”. 
 Files: every video folder has video.mp4, cover.png, plan.json (fact, sources, script) and meta.json.";
 
 impl eframe::App for App {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        // Fully transparent so the Acrylic backdrop shows through.
+        if self.glass { [0.0; 4] } else { theme::SOLID_BG.to_normalized_gamma_f32() }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
@@ -681,27 +855,13 @@ impl eframe::App for App {
         } else if self.s.auto_daily {
             ctx.request_repaint_after(std::time::Duration::from_secs(30));
         }
-        egui::Panel::left("nav").exact_size(170.0).show(ui, |ui| {
-            ui.add_space(10.0);
-            ui.label(RichText::new("FactForge").size(22.0).strong().color(Color32::from_rgb(255, 214, 64)));
-            ui.label(RichText::new("world facts → TikTok").small());
-            ui.add_space(14.0);
-            for (t, name) in [(Tab::Create, format!("{}  Create", icons::CREATE)), (Tab::Library, format!("{}  Library", icons::LIBRARY)), (Tab::Post, format!("{}  Review & Post", icons::SEND)), (Tab::Settings, format!("{}  Settings", icons::SETTINGS)), (Tab::Help, format!("{}  Help", icons::HELP))] {
-                if ui.selectable_label(self.tab == t, RichText::new(name).size(16.0)).clicked() {
-                    self.tab = t;
-                    if t == Tab::Library {
-                        self.lib = pipeline::library(&self.s.output_dir());
-                    }
-                }
-                ui.add_space(4.0);
-            }
-            if self.running() {
-                ui.add_space(20.0);
-                ui.spinner();
-                ui.label("building a video…");
-            }
-        });
-        egui::CentralPanel::default_margins().show(ui, |ui| match self.tab {
+        ui.painter().rect_filled(ui.max_rect(), 0.0, if self.glass { theme::GLASS_TINT } else { theme::SOLID_BG });
+        egui::Panel::top("bar")
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::NONE.inner_margin(Margin { left: 24, right: 24, top: 12, bottom: 4 }))
+            .show(ui, |ui| self.ui_bar(ui));
+        egui::CentralPanel::default_margins().frame(Frame::NONE.inner_margin(Margin::same(24))).show(ui, |ui| match self.tab {
             Tab::Create => self.ui_create(ui),
             Tab::Library => self.ui_library(ui),
             Tab::Post => self.ui_post(ui),
@@ -755,11 +915,21 @@ fn main() -> eframe::Result {
         std::process::exit(code);
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1180.0, 860.0]).with_min_inner_size([900.0, 640.0]).with_title("FactForge"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 860.0])
+            .with_min_inner_size([960.0, 680.0])
+            .with_title("FactForge")
+            .with_transparent(true),
         ..Default::default()
     };
     eframe::run_native("FactForge", options, Box::new(|cc| {
         theme::install(&cc.egui_ctx);
-        Ok(Box::new(App::new()))
+        let mut app = App::new(theme::backdrop(cc));
+        if app.tab == Tab::Post {
+            // FACTFORGE_TAB=post: open the newest video, for screenshots.
+            if let Some(d) = app.lib.first().map(|(d, _)| d.clone()) {
+                app.select(&cc.egui_ctx, d);
+            }
+        }
+        Ok(Box::new(app))
     }))
 }
