@@ -4,10 +4,12 @@
 mod claude;
 mod config;
 mod geo;
+mod icons;
 mod pipeline;
 mod plan;
 mod render;
 mod text;
+mod theme;
 mod tiktok;
 mod tools;
 mod voice;
@@ -158,7 +160,7 @@ impl App {
                         }
                     }
                     Event::Done(dir) => {
-                        self.log.push("✅ Video ready — open Review & Post to publish it.".into());
+                        self.log.push(format!("{} Video ready — open Review & Post to publish it.", icons::OK));
                         self.s.fact_counter += 1;
                         self.s.save();
                         self.lib = pipeline::library(&self.s.output_dir());
@@ -166,7 +168,7 @@ impl App {
                         finished = true;
                     }
                     Event::Failed(e) => {
-                        self.log.push(format!("❌ {e}"));
+                        self.log.push(format!("{} {e}", icons::ERROR));
                         finished = true;
                     }
                 }
@@ -181,7 +183,7 @@ impl App {
                 self.tools_prog = p;
                 if let Some(r) = done {
                     if let Err(e) = r {
-                        self.tools_status = format!("❌ {e}");
+                        self.tools_status = format!("{} {e}", icons::ERROR);
                     }
                     self.tools_rx = None;
                     break;
@@ -199,7 +201,7 @@ impl App {
             while let Ok(m) = rx.try_recv() {
                 match m {
                     TtMsg::Connected(r) => {
-                        self.tt_status = match r { Ok(()) => "Connected.".into(), Err(e) => format!("❌ {e}") };
+                        self.tt_status = match r { Ok(()) => "Connected.".into(), Err(e) => format!("{} {e}", icons::ERROR) };
                         done = true;
                     }
                     TtMsg::Creator(r) => {
@@ -211,7 +213,7 @@ impl App {
                                 if c.stitch_disabled { self.allow_stitch = false; }
                                 self.creator = Some(c);
                             }
-                            Err(e) => self.tt_status = format!("❌ {e}"),
+                            Err(e) => self.tt_status = format!("{} {e}", icons::ERROR),
                         }
                         done = true;
                     }
@@ -229,7 +231,7 @@ impl App {
                                     }
                                 }
                             }
-                            Err(e) => self.tt_status = format!("❌ {e}"),
+                            Err(e) => self.tt_status = format!("{} {e}", icons::ERROR),
                         }
                         done = true;
                     }
@@ -244,7 +246,7 @@ impl App {
                                     }
                                 }
                             }
-                            Err(e) => self.tt_status = format!("❌ {e}"),
+                            Err(e) => self.tt_status = format!("{} {e}", icons::ERROR),
                         }
                         done = true;
                     }
@@ -318,7 +320,7 @@ impl App {
             });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let go = ui.add_enabled(!self.running(), egui::Button::new(RichText::new("▶  Generate video").size(18.0)));
+                let go = ui.add_enabled(!self.running(), egui::Button::new(RichText::new(format!("{}  Generate video", icons::PLAY)).size(18.0)));
                 if go.clicked() {
                     self.s.save();
                     self.start_job(&ctx);
@@ -340,7 +342,7 @@ impl App {
             ui.separator();
             for (i, name) in STAGES.iter().enumerate() {
                 let p = self.stages[i];
-                let icon = if p >= 1.0 { "✅" } else if self.running() && (i == 0 || self.stages[i - 1] >= 1.0) { "⏳" } else { "▫" };
+                let icon = if p >= 1.0 { icons::OK } else if self.running() && (i == 0 || self.stages[i - 1] >= 1.0) { icons::BUSY } else { icons::PENDING };
                 ui.horizontal(|ui| {
                     ui.label(format!("{icon} {name}"));
                     if i == 2 && p > 0.0 && p < 1.0 {
@@ -378,10 +380,10 @@ impl App {
         let ctx = ui.ctx().clone();
         ui.horizontal(|ui| {
             ui.heading("Library");
-            if ui.button("⟳ Refresh").clicked() {
+            if ui.button(format!("{} Refresh", icons::REFRESH)).clicked() {
                 self.lib = pipeline::library(&self.s.output_dir());
             }
-            if ui.button("📂 Open folder").clicked() {
+            if ui.button(format!("{} Open folder", icons::FOLDER)).clicked() {
                 let _ = open::that(self.s.output_dir());
             }
         });
@@ -396,7 +398,7 @@ impl App {
                     let status = if m.posted { format!("posted ({})", m.post_status) } else { "not posted".into() };
                     ui.label(RichText::new(&m.title).strong());
                     ui.label(format!("· {} · {:.0}s · {} voice · {status}", m.created, m.duration, m.voice));
-                    if ui.button("▶ Play").clicked() {
+                    if ui.button(format!("{} Play", icons::PLAY)).clicked() {
                         let _ = open::that(dir.join("video.mp4"));
                     }
                     if ui.button("Review & Post").clicked() {
@@ -417,7 +419,7 @@ impl App {
         let connected = tiktok::load_token().is_some();
         ui.horizontal(|ui| {
             if connected {
-                ui.label("✅ TikTok account connected");
+                ui.label(format!("{} TikTok account connected", icons::OK));
                 if ui.add_enabled(!self.tt_busy, egui::Button::new("Load account")).clicked() {
                     self.tt_spawn(&ctx, |s, tx| {
                         let _ = tx.send(TtMsg::Creator(tiktok::creator_info(s).map_err(|e| format!("{e:#}"))));
@@ -448,7 +450,7 @@ impl App {
             if let Some(t) = &self.cover {
                 ui.add(egui::Image::new(t).fit_to_exact_size(egui::vec2(270.0, 480.0)));
             }
-            if ui.button("▶ Watch the full video").clicked() {
+            if ui.button(format!("{} Watch the full video", icons::PLAY)).clicked() {
                 let _ = open::that(dir.join("video.mp4"));
             }
 
@@ -590,7 +592,7 @@ impl App {
         ui.separator();
         ui.horizontal(|ui| {
             let busy = self.tools_rx.is_some();
-            if ui.add_enabled(!busy, egui::Button::new("⬇ Download tools (ffmpeg + free voice)")).clicked() {
+            if ui.add_enabled(!busy, egui::Button::new(format!("{} Download tools (ffmpeg + free voice)", icons::DOWNLOAD))).clicked() {
                 let (tx, rx) = channel();
                 let c = ctx.clone();
                 std::thread::spawn(move || {
@@ -607,8 +609,8 @@ impl App {
             }
             ui.label(format!(
                 "ffmpeg: {} · free voice: {}",
-                if tools::ffmpeg_ready() { "✅" } else { "missing" },
-                if tools::piper_ready() { "✅" } else { "missing" }
+                if tools::ffmpeg_ready() { icons::OK } else { "missing" },
+                if tools::piper_ready() { icons::OK } else { "missing" }
             ));
         });
         if !self.tools_status.is_empty() {
@@ -627,7 +629,7 @@ impl App {
                 self.claude_test = "Asking Claude Code…".into();
                 std::thread::spawn(move || {
                     let r = claude::run(&s, "Reply with exactly: FactForge OK", "", std::time::Duration::from_secs(120));
-                    let _ = tx.send(match r { Ok(t) => format!("✅ {}", t.trim()), Err(e) => format!("❌ {e:#}") });
+                    let _ = tx.send(match r { Ok(t) => format!("{} {}", icons::OK, t.trim()), Err(e) => format!("{} {e:#}", icons::ERROR) });
                     c.request_repaint();
                 });
                 self.claude_test_rx = Some(rx);
@@ -684,7 +686,7 @@ impl eframe::App for App {
             ui.label(RichText::new("FactForge").size(22.0).strong().color(Color32::from_rgb(255, 214, 64)));
             ui.label(RichText::new("world facts → TikTok").small());
             ui.add_space(14.0);
-            for (t, name) in [(Tab::Create, "🎬  Create"), (Tab::Library, "📚  Library"), (Tab::Post, "📤  Review & Post"), (Tab::Settings, "⚙  Settings"), (Tab::Help, "❓  Help")] {
+            for (t, name) in [(Tab::Create, format!("{}  Create", icons::CREATE)), (Tab::Library, format!("{}  Library", icons::LIBRARY)), (Tab::Post, format!("{}  Review & Post", icons::SEND)), (Tab::Settings, format!("{}  Settings", icons::SETTINGS)), (Tab::Help, format!("{}  Help", icons::HELP))] {
                 if ui.selectable_label(self.tab == t, RichText::new(name).size(16.0)).clicked() {
                     self.tab = t;
                     if t == Tab::Library {
@@ -756,5 +758,8 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default().with_inner_size([1180.0, 860.0]).with_min_inner_size([900.0, 640.0]).with_title("FactForge"),
         ..Default::default()
     };
-    eframe::run_native("FactForge", options, Box::new(|_cc| Ok(Box::new(App::new()))))
+    eframe::run_native("FactForge", options, Box::new(|cc| {
+        theme::install(&cc.egui_ctx);
+        Ok(Box::new(App::new()))
+    }))
 }
