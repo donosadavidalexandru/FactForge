@@ -12,6 +12,7 @@ mod text;
 mod theme;
 mod tiktok;
 mod tools;
+mod update;
 mod voice;
 
 use config::{Settings, VoiceMode};
@@ -37,6 +38,12 @@ enum TtMsg {
     Upload(f32),
     Posted(Result<String, String>),
     Status(Result<(String, String), String>),
+}
+
+enum UpMsg {
+    Found(Result<Option<update::Release>, String>),
+    Progress(f32),
+    Installed(Result<PathBuf, String>),
 }
 
 const STAGES: [&str; 4] = ["Fact & script (Claude)", "Voiceover", "Animation & encoding", "Saved"];
@@ -79,6 +86,12 @@ struct App {
     glass: bool,
     /// Width of the tab pill last frame, used to centre it.
     pill_w: f32,
+    // self-update
+    update: Option<update::Release>,
+    update_rx: Option<Receiver<UpMsg>>,
+    update_status: String,
+    update_prog: f32,
+    update_later: bool,
 }
 
 impl App {
@@ -126,6 +139,11 @@ impl App {
             upload: 0.0,
             glass,
             pill_w: 560.0,
+            update: None,
+            update_rx: None,
+            update_status: String::new(),
+            update_prog: 0.0,
+            update_later: false,
         }
     }
 
@@ -202,6 +220,37 @@ impl App {
                     self.tools_rx = None;
                     break;
                 }
+            }
+        }
+        if let Some(rx) = &self.update_rx {
+            let mut done = false;
+            while let Ok(m) = rx.try_recv() {
+                match m {
+                    UpMsg::Found(Ok(r)) => {
+                        self.update = r;
+                        done = true;
+                    }
+                    UpMsg::Found(Err(e)) => {
+                        self.log.push(format!("Update check failed: {e}"));
+                        done = true;
+                    }
+                    UpMsg::Progress(p) => self.update_prog = p,
+                    UpMsg::Installed(Ok(exe)) => {
+                        // New exe is in place: start it and close this one.
+                        match std::process::Command::new(&exe).spawn() {
+                            Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                            Err(e) => self.update_status = format!("{} Updated, but could not restart: {e}. Please start FactForge again.", icons::WARN),
+                        }
+                        done = true;
+                    }
+                    UpMsg::Installed(Err(e)) => {
+                        self.update_status = format!("{} {e}", icons::ERROR);
+                        done = true;
+                    }
+                }
+            }
+            if done {
+                self.update_rx = None;
             }
         }
         if let Some(rx) = &self.claude_test_rx {
@@ -315,6 +364,63 @@ impl App {
             self.start_job(ctx);
             self.log.push("Started by the daily schedule.".into());
         }
+    }
+
+    /// Background update work: `None` = check GitHub, `Some(r)` = install release `r`.
+    fn update_spawn(&mut self, ctx: &egui::Context, install: Option<update::Release>) {
+        let (tx, rx) = channel();
+        let c = ctx.clone();
+        std::thread::spawn(move || {
+            let msg = match install {
+                None => UpMsg::Found(update::check().map_err(|e| format!("{e:#}"))),
+                Some(r) => {
+                    let (tx2, c2) = (tx.clone(), c.clone());
+                    let res = update::install(&r, &move |p| {
+                        let _ = tx2.send(UpMsg::Progress(p));
+                        c2.request_repaint();
+                    });
+                    UpMsg::Installed(res.map_err(|e| format!("{e:#}")))
+                }
+            };
+            let _ = tx.send(msg);
+            c.request_repaint();
+        });
+        self.update_rx = Some(rx);
+    }
+
+    /// "New version" banner under the tab bar.
+    fn ui_update(&mut self, ui: &mut egui::Ui) {
+        let Some(r) = self.update.clone() else { return };
+        let ctx = ui.ctx().clone();
+        let installing = self.update_rx.is_some();
+        theme::card_with(ui, Margin::symmetric(18, 12), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icons::SPARKLES).size(20.0).color(theme::ACCENT));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(RichText::new(format!("FactForge {} is available", r.version)).family(theme::semibold()).size(15.5).color(theme::TEXT));
+                    let first = r.notes.lines().find(|l| !l.trim().is_empty()).unwrap_or("A new version is ready to install.");
+                    let status = if self.update_status.is_empty() { first.trim_start_matches(['#', '-', '*', ' ']).to_string() } else { self.update_status.clone() };
+                    ui.label(RichText::new(status).small().color(theme::DIM));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if installing {
+                        ui.add(egui::ProgressBar::new(self.update_prog).desired_width(160.0).fill(theme::ACCENT.gamma_multiply(0.85)).corner_radius(255));
+                        ui.label(RichText::new("Downloading…").color(theme::DIM));
+                        return;
+                    }
+                    if ui.add(egui::Button::new("Later").corner_radius(255).min_size(egui::vec2(0.0, 36.0))).clicked() {
+                        self.update_later = true;
+                    }
+                    let b = ui.add_enabled(!self.running(), theme::primary(format!("{}  Update and restart", icons::DOWNLOAD)));
+                    if b.on_disabled_hover_text("Wait until the current video is finished").clicked() {
+                        self.update_status.clear();
+                        self.update_prog = 0.0;
+                        self.update_spawn(&ctx, Some(r.clone()));
+                    }
+                });
+            });
+        });
     }
 
     // ------------------------------------------------------------------ tabs
@@ -861,6 +967,13 @@ impl eframe::App for App {
             .show_separator_line(false)
             .frame(Frame::NONE.inner_margin(Margin { left: 24, right: 24, top: 12, bottom: 4 }))
             .show(ui, |ui| self.ui_bar(ui));
+        if self.update.is_some() && !self.update_later {
+            egui::Panel::top("update")
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(Frame::NONE.inner_margin(Margin { left: 24, right: 24, top: 12, bottom: 0 }))
+                .show(ui, |ui| self.ui_update(ui));
+        }
         egui::CentralPanel::default_margins().frame(Frame::NONE.inner_margin(Margin::same(24))).show(ui, |ui| match self.tab {
             Tab::Create => self.ui_create(ui),
             Tab::Library => self.ui_library(ui),
@@ -924,6 +1037,8 @@ fn main() -> eframe::Result {
     eframe::run_native("FactForge", options, Box::new(|cc| {
         theme::install(&cc.egui_ctx);
         let mut app = App::new(theme::backdrop(cc));
+        update::cleanup();
+        app.update_spawn(&cc.egui_ctx, None);
         if app.tab == Tab::Post {
             // FACTFORGE_TAB=post: open the newest video, for screenshots.
             if let Some(d) = app.lib.first().map(|(d, _)| d.clone()) {

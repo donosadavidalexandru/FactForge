@@ -46,4 +46,11 @@ Files
   plan.json (the fact, sources and script) and meta.json.
   Settings, history and the TikTok login live in %APPDATA%\FactForge.
 
-Source code is in factforge-source.zip (Rust). Build: cargo build --release
+Updates
+  FactForge checks GitHub Releases when it starts and offers "Update and restart" when a
+  newer version is out. Updates are signature-checked before they are installed.
+
+Development
+  Build: cargo build --release   (Rust, MSVC toolchain on Windows)
+  Tests: cargo test --release, then  powershell -File tests\render-check.ps1
+  Release: see RELEASING.md
