@@ -54,3 +54,9 @@ Development
   Build: cargo build --release   (Rust, MSVC toolchain on Windows)
   Tests: cargo test --release, then  powershell -File tests\render-check.ps1
   Release: see RELEASING.md
+
+Status (last updated 2026-11-29)
+  Current version   v0.2.1: glass title bar, signed self-updater (tested from v0.1.0)
+  Done              native Windows build, icon font, Liquid Glass redesign, updater, title bar
+  Open              renderer glitches (overlay background seam, map overlapping the title),
+                    Windows 11 snap layouts flyout on the maximize button
