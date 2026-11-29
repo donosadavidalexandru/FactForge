@@ -1,0 +1,21 @@
+{
+  "title": "Render test",
+  "fact": "Render self-check plan using every scene type. Not a real post.",
+  "sources": [
+    { "name": "NASA Earth Observatory", "url": "https://earthobservatory.nasa.gov/" },
+    { "name": "CIA World Factbook", "url": "https://www.cia.gov/the-world-factbook/" }
+  ],
+  "caption": "Render test, do not post.",
+  "hashtags": ["test"],
+  "segments": [
+    { "say": "Greenland looks huge on most maps.", "scene": { "type": "map", "country": "GL", "label": "Greenland" } },
+    { "say": "But put it on top of Australia at true scale.", "scene": { "type": "overlay", "country": "AU", "other_country": "GL" } },
+    { "say": "Australia is three and a half times bigger.", "show": "Australia is 3.5x bigger", "scene": { "type": "compare", "items": [ { "label": "Greenland", "value": 2.17, "suffix": "M km²" }, { "label": "Australia", "value": 7.69, "suffix": "M km²" } ] } },
+    { "say": "Mount Everest sits on the border of Nepal.", "scene": { "type": "pin", "country": "NP", "lat": 27.988, "lon": 86.925, "label": "Everest" } },
+    { "say": "It is about eight thousand eight hundred and forty nine metres tall.", "show": "8,849 m tall", "scene": { "type": "number", "value": 8849, "suffix": " m", "label": "height", "approx": true } },
+    { "say": "A circle of five hundred kilometres over Nepal.", "scene": { "type": "overlay", "country": "NP", "circle_km": 500, "circle_label": "500 km" } },
+    { "say": "Russia spans eleven time zones.", "scene": { "type": "text", "text": "11 time zones" } },
+    { "say": "That is more than any other country on land.", "scene": { "type": "keep" } },
+    { "say": "Follow for a new fact every day.", "scene": { "type": "outro" } }
+  ]
+}
