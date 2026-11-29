@@ -1,0 +1,30 @@
+# Build output
+/target/
+
+# Binaries ship as GitHub Release assets, not in git
+*.exe
+*.pdb
+*.zip
+/dist/
+
+# Secrets: TikTok keys/tokens, update-signing key, env files
+.env
+.env.*
+*.key
+*.pem
+*secret*.json
+*.secret
+*token*.json
+*.token
+settings.json
+app.ron
+
+# Local test renders
+/test-out/
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
